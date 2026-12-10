@@ -4,6 +4,10 @@ A lightweight Thunderbird MCP bridge for local language models and larger assist
 
 The complete tool catalog is 2,333 compact JSON characters with all five tools enabled in version 0.1.0. The bridge runs as a Node.js process with zero package dependencies.
 
+## Quick check
+
+From the repository root, run `npm test` with Node.js 20 or later. No dependency installation, Thunderbird profile, or account is required for this check.
+
 ## Connect
 
 You need Node.js 20 or later, Thunderbird, and the upstream Thunderbird MCP extension. This project supplies the model-facing stdio bridge. The extension supplies mailbox access and opens the compose window. The adapter targets the extension interface in [Thunderbird MCP v0.7.4](https://github.com/TKasperczyk/thunderbird-mcp/releases/tag/v0.7.4).

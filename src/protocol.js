@@ -1,5 +1,7 @@
+import { createRequire } from 'node:module';
 import { mailService } from './mail.js';
 
+const { version: serverVersion } = createRequire(import.meta.url)('../package.json');
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export function server(forward) {
   const mail = mailService(forward);
@@ -24,7 +26,7 @@ export function server(forward) {
           const version = request.params?.protocolVersion;
           if (typeof version !== 'string') return failure(-32602, 'Missing protocol version');
           result = { protocolVersion: versions.includes(version) ? version : versions[0],
-            capabilities: { tools: {} }, serverInfo: { name: 'bitMCP-Thunderbird', version: '0.1.0' } };
+            capabilities: { tools: {} }, serverInfo: { name: 'bitMCP-Thunderbird', version: serverVersion } };
           break;
         }
         case 'ping': result = {}; break;
@@ -33,7 +35,8 @@ export function server(forward) {
         default: return failure(-32601, 'Unknown method');
       }
     } catch {
-      return failure(-32000, 'Thunderbird request failed. Check the extension, permissions and connection file. Check the compose window before retrying a draft.');
+      const hint = request.params?.name === 'draftReply' ? ' Check the compose window before retrying.' : '';
+      return failure(-32000, 'Thunderbird request failed. Check the extension and connection settings.' + hint);
     }
     return { jsonrpc: '2.0', id, result };
   };
