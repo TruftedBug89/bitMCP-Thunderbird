@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 const headerKeys = { from: 'author', to: 'recipients', cc: 'ccList', subject: 'subject', date: 'date' };
+const tagKey = /^[a-zA-Z0-9_$.\-&+!']+$/;
 
 function page(rows, offset, project) {
   if (!Array.isArray(rows)) throw Error('Invalid list');
@@ -26,9 +27,26 @@ export function generalMail(refs, invoke, result) {
     const data = await invoke(id, 'getMessage', { ...target, bodyFormat: 'text', saveAttachments: false, includeInlineImages: false });
     return result(project(data));
   }
-  async function update(id, args, move) {
-    const destination = folders.get(args.folder);
+  async function update(id, args, mode) {
+    const move = mode === 'move';
+    const destination = move ? folders.get(args.folder) : undefined;
     if (move && !destination) return result({ error: 'Unknown folder. Run listFolders again.' }, true);
+    let change;
+    if (move) change = { moveTo: destination };
+    else if (mode === 'read') change = { read: args.read };
+    else {
+      if (!args.addTags?.length && !args.removeTags?.length && args.flagged === undefined) {
+        return result({ error: 'Specify addTags, removeTags, or flagged.' }, true);
+      }
+      if ([...(args.addTags ?? []), ...(args.removeTags ?? [])].some(tag => !tagKey.test(tag))) {
+        return result({ error: 'Invalid Thunderbird tag key.' }, true);
+      }
+      change = {
+        ...(args.addTags && { addTags: args.addTags }),
+        ...(args.removeTags && { removeTags: args.removeTags }),
+        ...(args.flagged !== undefined && { flagged: args.flagged }),
+      };
+    }
     const targets = args.refs.map(ref => refs.get(ref));
     if (targets.some(target => !target)) return result({ error: 'Unknown message reference. Search again.' }, true);
     const outcomes = [];
@@ -39,7 +57,6 @@ export function generalMail(refs, invoke, result) {
         continue;
       }
       try {
-        const change = move ? { moveTo: destination } : { read: args.read };
         const data = await invoke(id, 'updateMessage', { ...target, ...change });
         if (data.success !== true || data.updated !== 1) throw Error('Unconfirmed update');
         if (move) refs.remove(ref);
@@ -53,7 +70,7 @@ export function generalMail(refs, invoke, result) {
     return result({ outcomes });
   }
 
-  return new Map([
+  const map = new Map([
     ['draftNewMail', async (id, args) => {
       const data = await invoke(id, 'sendMail', { ...args, isHtml: false, skipReview: false });
       return data.success === true ? result({ opened: true }) : result({ error: 'Compose window unconfirmed.' }, true);
@@ -86,7 +103,14 @@ export function generalMail(refs, invoke, result) {
       name: String(att.name ?? '').slice(0, 160), contentType: String(att.contentType ?? '').slice(0, 96),
       size: Number.isSafeInteger(att.size) && att.size >= 0 ? att.size : null,
     })))],
-    ['setReadState', (id, args) => update(id, args, false)],
-    ['moveMessages', (id, args) => update(id, args, true)],
+    ['setReadState', (id, args) => update(id, args, 'read')],
+    ['moveMessages', (id, args) => update(id, args, 'move')],
+    ['setTags', (id, args) => update(id, args, 'tags')],
   ]);
+  map.resolveFolder = key => folders.get(key);
+  map.findFolderRef = path => {
+    for (const [ref, existing] of folders) if (existing === path) return ref;
+    return undefined;
+  };
+  return map;
 }

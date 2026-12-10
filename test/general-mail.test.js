@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { server } from '../src/protocol.js';
+import { valid } from '../src/catalog.js';
 
-function setup() {
+function setup(extraRow = {}) {
   const calls = [];
   const failures = new Set();
   const names = ['searchMessages', 'sendMail', 'getMessage', 'replyToMessage', 'listFolders', 'updateMessage'];
@@ -14,9 +15,11 @@ function setup() {
     let data;
     switch (name) {
       case 'searchMessages':
-        data = { hasMore: true, messages: ['A', 'B', 'C'].map(id => ({
-          id, folderPath: 'mock://inbox', subject: id, author: 'Fixture', date: '2026-01-01',
-        })) };
+        data = args.countOnly
+          ? { count: 7 }
+          : { hasMore: true, messages: ['A', 'B', 'C'].map(id => ({
+              id, folderPath: 'mock://inbox', subject: id, author: 'Fixture', date: '2026-01-01', ...extraRow,
+            })) };
         break;
       case 'getMessage':
         data = { author: 'a', ccList: 'c'.repeat(513), recipients: 'b', body: 'private fixture body',
@@ -46,7 +49,9 @@ function setup() {
 
 test('general catalog, indexed search and selective metadata', async () => {
   const { request, call, calls } = setup();
-  assert.equal((await request('tools/list')).result.tools.length, 12);
+  const listed = (await request('tools/list')).result.tools;
+  assert.equal(listed.length, 13);
+  assert.ok(listed.some(tool => tool.name === 'setTags'));
   const hits = (await call('searchMailBodies', { phrase: 'delivery', offset: 2 })).value;
   assert.equal(hits.nextOffset, 5);
   assert.deepEqual(calls.at(-1).args, { query: 'delivery', unreadOnly: false, searchBody: true, offset: 2, maxResults: 3 });
@@ -99,4 +104,101 @@ test('validate entire selection, set unread, and report partially submitted move
   assert.ok((await call('listAttachments', { ref: refs[0] })).failed);
   assert.ok((await call('listAttachments', { ref: refs[1] })).failed);
   assert.equal((await call('listAttachments', { ref: refs[2] })).failed, false);
+});
+
+test('setTags validates changes and tag keys and updates flagged/tags cleanly', async () => {
+  const { call, calls, failures } = setup();
+  const refs = (await call('findMail', {})).value.messages.map(row => row.ref);
+  const before = calls.length;
+  const empty = await call('setTags', { refs: [refs[0]] });
+  assert.ok(empty.failed);
+  assert.equal(empty.value.error, 'Specify addTags, removeTags, or flagged.');
+  for (const bad of [
+    { refs: [refs[0]], addTags: ['bad tag'] },
+    { refs: [refs[0]], removeTags: ['bad/tag'] },
+  ]) {
+    const res = await call('setTags', bad);
+    assert.ok(res.failed);
+    assert.equal(res.value.error, 'Invalid Thunderbird tag key.');
+  }
+  assert.ok((await call('setTags', { refs: [refs[0]], addTags: [] })).failed);
+  assert.ok((await call('setTags', { refs: [refs[0]], addTags: ['a', 'a'] })).failed);
+  assert.ok((await call('setTags', { refs: ['expired'], flagged: true })).failed);
+  assert.equal(calls.length, before);
+
+  const tagged = await call('setTags', {
+    refs, addTags: ['$label1', 'work-1'], removeTags: ['todo'], flagged: true,
+  });
+  assert.equal(tagged.failed, false);
+  assert.deepEqual(tagged.value.outcomes.map(r => r.status), ['updated', 'updated', 'updated']);
+  assert.deepEqual(calls.at(-1), {
+    name: 'updateMessage',
+    args: {
+      messageId: 'C', folderPath: 'mock://inbox',
+      addTags: ['$label1', 'work-1'], removeTags: ['todo'], flagged: true,
+    },
+  });
+
+  const unflagged = await call('setTags', { refs: [refs[0]], flagged: false });
+  assert.equal(unflagged.failed, false);
+  assert.deepEqual(calls.at(-1).args, { messageId: 'A', folderPath: 'mock://inbox', flagged: false });
+
+  failures.add('B');
+  const partial = await call('setTags', { refs, addTags: ['urgent'] });
+  assert.ok(partial.failed);
+  assert.deepEqual(partial.value.outcomes.map(r => r.status), ['updated', 'unconfirmed']);
+  assert.deepEqual(partial.value.unattempted, [refs[2]]);
+  assert.equal((await call('listAttachments', { ref: refs[0] })).failed, false);
+});
+
+test('findMail and countMail forward scan scope options and pass through read/flagged/tags', async () => {
+  const plain = setup();
+  const plainMsg = (await plain.call('findMail', {})).value.messages[0];
+  assert.equal(Object.hasOwn(plainMsg, 'read'), false);
+  assert.equal(Object.hasOwn(plainMsg, 'flagged'), false);
+  assert.equal(Object.hasOwn(plainMsg, 'tags'), false);
+
+  const emptyTags = setup({ tags: [] });
+  assert.equal(Object.hasOwn((await emptyTags.call('findMail', {})).value.messages[0], 'tags'), false);
+
+  const longTag = 't'.repeat(70);
+  const rawTags = ['$label1', longTag, ...Array.from({ length: 12 }, (_, i) => 'k' + i)];
+  const { call, calls } = setup({ read: true, flagged: false, tags: rawTags });
+  const scope = {
+    startDate: '2026-01-01', endDate: '2026-02-01', tag: '$label1', flaggedOnly: true,
+  };
+  const found = await call('findMail', { ...scope, sortOrder: 'asc' });
+  assert.equal(found.failed, false);
+  assert.deepEqual(calls.at(-1).args, {
+    query: '', unreadOnly: false, ...scope, sortOrder: 'asc', offset: 0, maxResults: 3,
+  });
+  const msg = found.value.messages[0];
+  assert.equal(msg.read, true);
+  assert.equal(msg.flagged, false);
+  assert.equal(msg.tags.length, 12);
+  assert.equal(msg.tags[0], '$label1');
+  assert.equal(msg.tags[1].length, 64);
+
+  const counted = await call('countMail', scope);
+  assert.equal(counted.failed, false);
+  assert.deepEqual(counted.value, { count: 7 });
+  assert.deepEqual(calls.at(-1).args, {
+    query: '', unreadOnly: false, ...scope, countOnly: true,
+  });
+
+  const before = calls.length;
+  assert.ok((await call('findMail', { sortOrder: 'random' })).failed);
+  assert.equal(calls.length, before);
+
+  const schema = {
+    type: 'object',
+    required: [],
+    properties: {
+      order: { type: 'string', enum: ['asc', 'desc'] },
+      keys: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', maxLength: 8, pattern: '^[a-z]+$' } },
+    },
+  };
+  assert.equal(valid(schema, { order: 'desc', keys: ['abc'] }), true);
+  assert.equal(valid(schema, { order: 'invalid' }), false);
+  assert.equal(valid(schema, { keys: ['bad-key'] }), false);
 });

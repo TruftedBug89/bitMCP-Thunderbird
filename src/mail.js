@@ -67,6 +67,15 @@ export function mailService(forward) {
       let input;
       if (tool.backend === 'searchMessages') {
         input = { query: args.query ?? '', unreadOnly: args.unreadOnly ?? false };
+        if (args.folder !== undefined) {
+          const folderPath = general.resolveFolder(args.folder);
+          if (!folderPath) return result({ error: 'Unknown folder. Run listFolders again.' }, true);
+          input.folderPath = folderPath;
+          if (args.includeSubfolders !== undefined) input.includeSubfolders = args.includeSubfolders;
+        }
+        for (const key of ['startDate', 'endDate', 'tag', 'flaggedOnly', 'sortOrder']) {
+          if (args[key] !== undefined) input[key] = args[key];
+        }
         if (name === 'searchMailBodies') {
           if (!args.phrase.trim()) return result({ error: 'Enter search text.' }, true);
           input.query = args.phrase;
@@ -90,10 +99,17 @@ export function mailService(forward) {
           return result({ count: data.count });
         case 'searchMailBodies':
         case 'findMail': {
-          const messages = data.messages.slice(0, limit).map(row => ({
-            ref: refs.add(row), from: String(row.author ?? '').slice(0, 96),
-            subject: String(row.subject ?? '').slice(0, 144), date: String(row.date ?? '').slice(0, 24),
-          }));
+          const messages = data.messages.slice(0, limit).map(row => {
+            const folder = general.findFolderRef(row.folderPath);
+            return {
+              ref: refs.add(row), from: String(row.author ?? '').slice(0, 96),
+              subject: String(row.subject ?? '').slice(0, 144), date: String(row.date ?? '').slice(0, 24),
+              ...(folder && { folder }),
+              ...(typeof row.read === 'boolean' && { read: row.read }),
+              ...(typeof row.flagged === 'boolean' && { flagged: row.flagged }),
+              ...(Array.isArray(row.tags) && row.tags.length > 0 && { tags: row.tags.slice(0, 12).map(t => String(t).slice(0, 64)) }),
+            };
+          });
           return result({ messages, ...(data.hasMore && messages.length > 0 && { nextOffset: start + messages.length }) });
         }
         case 'draftReply':
