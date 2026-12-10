@@ -1,0 +1,15 @@
+{
+  "name": "bitmcp-thunderbird",
+  "version": "0.1.0",
+  "description": "A lightweight local Thunderbird MCP bridge for small and large language models.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}
