@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { generalMail } from './general-mail.js';
 import { tools, valid } from './catalog.js';
 
 function references() {
@@ -18,6 +19,7 @@ function references() {
       entries.set(key, { messageId: row.id, folderPath: row.folderPath });
       return key;
     },
+    remove: key => entries.delete(key),
     get: key => entries.get(key),
   };
 }
@@ -40,6 +42,14 @@ function locate(body, phrase, start) {
 
 export function mailService(forward) {
   const refs = references();
+  async function invoke(id, name, args) {
+    const response = await forward({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+    if (response.error || response.result?.isError) throw Error('Tool declined');
+    const data = JSON.parse(response.result.content[0].text);
+    if (!data || data.error) throw Error('Tool failed');
+    return data;
+  }
+  const general = generalMail(refs, invoke, result);
   return {
     async list(id) {
       const response = await forward({ jsonrpc: '2.0', id, method: 'tools/list' });
@@ -51,11 +61,17 @@ export function mailService(forward) {
       const args = params?.arguments === undefined ? {} : params.arguments;
       if (!tool || !valid(tool.schema.inputSchema, args)) return result({ error: 'Unknown tool or invalid arguments.' }, true);
       const name = tool.schema.name;
+      if (general.has(name)) return general.get(name)(id, args);
       const start = args.offset ?? 0;
       const limit = args.limit ?? 3;
       let input;
       if (tool.backend === 'searchMessages') {
         input = { query: args.query ?? '', unreadOnly: args.unreadOnly ?? false };
+        if (name === 'searchMailBodies') {
+          if (!args.phrase.trim()) return result({ error: 'Enter search text.' }, true);
+          input.query = args.phrase;
+          input.searchBody = true;
+        }
         if (name === 'countMail') input.countOnly = true;
         else Object.assign(input, { offset: start, maxResults: limit });
       } else {
@@ -65,15 +81,14 @@ export function mailService(forward) {
           ? { ...target, body: args.body, replyAll: args.replyAll ?? false, skipReview: false }
           : { ...target, bodyFormat: 'text' };
       }
-      const response = await forward({ jsonrpc: '2.0', id, method: 'tools/call',
-        params: { name: tool.backend, arguments: input } });
-      if (response.error || response.result?.isError) return result({ error: 'Thunderbird declined the request.' }, true);
-      const data = JSON.parse(response.result.content[0].text);
-      if (data.error) return result({ error: 'Thunderbird could not complete this operation.' }, true);
+      let data;
+      try { data = await invoke(id, tool.backend, input); }
+      catch { return result({ error: 'Thunderbird could not confirm the operation.' }, true); }
       switch (name) {
         case 'countMail':
           if (!Number.isSafeInteger(data.count) || data.count < 0) throw Error('Invalid count');
           return result({ count: data.count });
+        case 'searchMailBodies':
         case 'findMail': {
           const messages = data.messages.slice(0, limit).map(row => ({
             ref: refs.add(row), from: String(row.author ?? '').slice(0, 96),

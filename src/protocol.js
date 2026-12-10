@@ -35,7 +35,7 @@ export function server(forward) {
         default: return failure(-32601, 'Unknown method');
       }
     } catch {
-      const hint = request.params?.name === 'draftReply' ? ' Check the compose window before retrying.' : '';
+      const hint = ['draftReply', 'draftNewMail'].includes(request.params?.name) ? ' Check the compose window before retrying.' : '';
       return failure(-32000, 'Thunderbird request failed. Check the extension and connection settings.' + hint);
     }
     return { jsonrpc: '2.0', id, result };

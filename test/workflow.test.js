@@ -30,8 +30,9 @@ const value = response => JSON.parse(response.result.content[0].text);
 test('catalog, counts and search results have bounded output', async () => {
   const { request, call, calls } = fixture();
   const catalog = (await request('tools/list')).result.tools;
-  assert.deepEqual(catalog.map(t => t.name), ['findMail', 'countMail', 'readReplyContext', 'findInMessage', 'draftReply']);
-  assert.ok(JSON.stringify(catalog).length < 3000);
+  assert.deepEqual(catalog.map(t => t.name), ['findMail', 'countMail', 'readReplyContext', 'findInMessage', 'draftReply',
+    'draftNewMail', 'getMessageDetails', 'searchMailBodies', 'listAttachments']);
+  assert.ok(JSON.stringify(catalog).length < 6000);
   assert.deepEqual(value(await call('countMail', { unreadOnly: true })), { count: 25 });
   assert.equal(calls.at(-1).params.arguments.countOnly, true);
   const page = value(await call('findMail'));
@@ -90,7 +91,7 @@ test('catalog follows extension permissions and errors omit upstream payloads', 
     : { error: { message: 'synthetic private detail' } });
   const send = (method, params) => handle(JSON.stringify({ jsonrpc: '2.0', id: 2, method, params }));
   const listed = await send('tools/list');
-  assert.deepEqual(listed.result.tools.map(t => t.name), ['findMail', 'countMail']);
+  assert.deepEqual(listed.result.tools.map(t => t.name), ['findMail', 'countMail', 'searchMailBodies']);
   assert.doesNotMatch(JSON.stringify(await send('tools/call', { name: 'countMail' })), /private detail/);
   assert.equal((await handle('{')).error.code, -32700);
   assert.equal(await handle('{"jsonrpc":"2.0","method":"notifications/initialized"}'), null);

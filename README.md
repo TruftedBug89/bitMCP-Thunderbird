@@ -1,8 +1,8 @@
 # bitMCP-Thunderbird
 
-A lightweight Thunderbird MCP bridge for local language models and larger assistants. Five tools cover finding mail, locating a detail, and preparing a reply for review. The default search returns three headers. A short reference follows the message through the rest of the workflow.
+A lightweight Thunderbird MCP bridge for local language models and larger assistants. The general-mail branch provides twelve tools for composing, searching, inspecting, and organizing mail. The default search returns three headers. A short reference follows the message through the rest of the workflow.
 
-The complete tool catalog is 2,333 compact JSON characters with all five tools enabled in version 0.1.0. The bridge runs as a Node.js process with zero package dependencies.
+Use this branch for applications that need mailbox organization. The main branch provides the smaller five-tool interface. The bridge runs as a Node.js process with zero package dependencies.
 
 ## Quick check
 
@@ -12,8 +12,8 @@ From the repository root, run `npm test` with Node.js 20 or later. No dependency
 
 You need Node.js 20 or later, Thunderbird, and the upstream Thunderbird MCP extension. This project supplies the model-facing stdio bridge. The extension supplies mailbox access and opens the compose window. The adapter targets the extension interface in [Thunderbird MCP v0.7.4](https://github.com/TKasperczyk/thunderbird-mcp/releases/tag/v0.7.4).
 
-1. Install the upstream XPI in Thunderbird through Add-ons Manager using **Install Add-on From File**. Enable the search, get-message, and reply tools you want to use.
-2. Clone this repository and keep it in a stable location.
+1. Install the upstream XPI in Thunderbird through Add-ons Manager using **Install Add-on From File**. Enable the extension tools needed by your application. The full catalog uses searchMessages, getMessage, replyToMessage, sendMail, listFolders, and updateMessage.
+2. Clone this branch with `git clone --branch general-mail https://github.com/TruftedBug89/bitMCP-Thunderbird.git`.
 3. Add the entry below to your MCP client's server settings. Replace the example path with the absolute path to this checkout. On Windows, forward slashes work in JSON paths.
 4. Restart the MCP client and request its tool list. Keep Thunderbird running when using the mail tools. If your client already has another Thunderbird MCP bridge enabled, disable that entry to expose only this catalog.
 
@@ -39,6 +39,13 @@ By default, the bridge uses the connection file written by the extension under t
 | `readReplyContext` | Read a selected message from the start or continue from an offset. | 1,200 characters by default, up to 3,200. |
 | `findInMessage` | Find a literal phrase, ignoring case, inside one selected message. | One hit, up to 160 characters before and 240 after the phrase. |
 | `draftReply` | Open a plain-text reply or reply-all in Thunderbird for review. | One compose-window acknowledgment. |
+| `draftNewMail` | Open a compose window with to, subject and body. | One acknowledgment. |
+| `listFolders` | Get folder references, hierarchy, account IDs and counts. | 8 folders per page. |
+| `getMessageDetails` | Request a subset of from, to, cc, subject and date. | 512 characters per header, with truncation reported. |
+| `searchMailBodies` | Search indexed text across messages using a phrase or keywords. Requires Thunderbird global search and indexed messages. | 3 headers by default, up to 8. |
+| `listAttachments` | List attachment names, MIME types and sizes. | 8 metadata records per page. |
+| `setReadState` | Set up to 8 message references to the requested read state. | One outcome per reference. |
+| `moveMessages` | Move up to 8 messages to a folder reference. | One outcome per reference. |
 
 For a count, call `countMail({"unreadOnly":true})`. For a reply, call `findMail({"query":"subject:delivery"})`, then pass the chosen `ref` to `readReplyContext`. For a specific detail, pass the same reference and a phrase such as `"delivery date"` to `findInMessage`. Once ready, call `draftReply` with that reference and the reply body. The user reviews and sends the reply in Thunderbird.
 
@@ -46,11 +53,13 @@ Pass a returned `nextOffset` as `offset` on the same tool with the same search c
 
 ## Data flow and scope
 
-The MCP client launches `src/server.js` over standard input and output. `src/protocol.js` handles lifecycle requests. `src/catalog.js` defines the five public schemas. `src/mail.js` validates calls, resolves temporary references, and projects results into short text responses. `src/transport.js` sends authenticated requests to the extension over IPv4 loopback.
+The MCP client launches `src/server.js` over standard input and output. `src/protocol.js` handles lifecycle requests. `src/catalog.js` defines the public schemas. `src/mail.js` validates calls, resolves temporary references, and projects results into short text responses. `src/transport.js` sends authenticated requests to the extension over IPv4 loopback.
 
-The only upstream tool calls are `searchMessages`, `getMessage`, and `replyToMessage`. Direct sending, deletion, moving mail, attachment access, address books, calendars, and administrative actions have no model-facing tools or passthrough. Tool discovery follows the extension's enabled permissions. The bridge requests a review window for every reply.
+`src/general-mail.js` implements folder references, attachment and header projections, compose, and mailbox updates. Tool discovery follows the extension's enabled permissions. New mail and replies always open for review. Header and attachment lookups fetch the selected message from the extension and return only the requested metadata.
 
-The process keeps at most 128 message identifiers and folder paths in memory. Restarting it expires the references. Each excerpt or phrase lookup fetches the selected message again from Thunderbird and returns the selected text to the MCP client. The bridge has no mailbox database, model service, or message logging. If the MCP client uses a hosted model, that client's provider can receive the tool results.
+For filing, call `listFolders({})`, select a destination folder reference, then call `moveMessages({"refs":["<message ref>"],"folder":"<folder ref>"})`. The bridge validates all references before issuing updates and processes them in input order. Thunderbird queues moves asynchronously. A `moveRequested` outcome acknowledges submission. Search again to obtain the message's new reference. On an uncertain update the bridge stops, identifies unattempted messages, and leaves verification to the caller. Folder and attachment lists both return `items` and an optional `nextOffset`.
+
+The process keeps at most 128 message references and 128 folder references in memory. Restarting it expires the references. Each excerpt or phrase lookup fetches the selected message again from Thunderbird and returns the selected text to the MCP client. The bridge has no mailbox database, model service, or message logging. If the MCP client uses a hosted model, that client's provider can receive the tool results.
 
 ## Verify
 
